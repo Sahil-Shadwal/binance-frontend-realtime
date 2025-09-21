@@ -63,7 +63,26 @@ export class ChartManager {
         close: number;
     }) {
         console.log("ChartManager.update called with:", updatedPrice);
-        this.candleSeries.update(updatedPrice);
+
+        // Validate timestamp
+        const timestamp =
+            typeof updatedPrice.time === "number"
+                ? updatedPrice.time
+                : Math.floor(Date.now() / 1000);
+
+        const formattedUpdate = {
+            ...updatedPrice,
+            time: timestamp as UTCTimestamp,
+        };
+
+        console.log("Formatted update:", formattedUpdate);
+
+        try {
+            this.candleSeries.update(formattedUpdate);
+        } catch (error) {
+            console.error("Error updating candlestick series:", error);
+            console.log("Attempted update data:", formattedUpdate);
+        }
     }
 
     public resize(width: number, height: number) {

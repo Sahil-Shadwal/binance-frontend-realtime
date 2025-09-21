@@ -5,22 +5,27 @@ import { KLine } from "../utils/types";
 import { SignalingManager } from "../utils/SignalingManager";
 import { UTCTimestamp } from "lightweight-charts";
 
-// Define available timeframes
+// Define available timeframes for Backpack Exchange
 const TIMEFRAMES = [
-    { label: "1m", value: "1m", binance: "1m", duration: 1000 * 60 * 60 * 24 }, // 24 hours for 1m
-    { label: "5m", value: "5m", binance: "5m", duration: 1000 * 60 * 60 * 24 * 3 }, // 3 days for 5m
-    { label: "15m", value: "15m", binance: "15m", duration: 1000 * 60 * 60 * 24 * 7 }, // 7 days for 15m
-    { label: "1h", value: "1h", binance: "1h", duration: 1000 * 60 * 60 * 24 * 30 }, // 30 days for 1h
-    { label: "4h", value: "4h", binance: "4h", duration: 1000 * 60 * 60 * 24 * 90 }, // 90 days for 4h
-    { label: "1d", value: "1d", binance: "1d", duration: 1000 * 60 * 60 * 24 * 365 }, // 1 year for 1d
+    { label: "1m", value: "1m", duration: 1000 * 60 * 60 * 24 }, // 24 hours for 1m
+    { label: "5m", value: "5m", duration: 1000 * 60 * 60 * 24 * 3 }, // 3 days for 5m
+    { label: "15m", value: "15m", duration: 1000 * 60 * 60 * 24 * 7 }, // 7 days for 15m
+    { label: "1h", value: "1h", duration: 1000 * 60 * 60 * 24 * 30 }, // 30 days for 1h
+    { label: "4h", value: "4h", duration: 1000 * 60 * 60 * 24 * 90 }, // 90 days for 4h
+    { label: "1d", value: "1d", duration: 1000 * 60 * 60 * 24 * 365 }, // 1 year for 1d
 ];
 
 export function TradeView({ market }: { market: string }) {
     const chartRef = useRef<HTMLDivElement>(null);
-    const chartManagerRef = useRef<ChartManager>(null);
+    const chartManagerRef = useRef<ChartManager>();
+    const binanceWsRef = useRef<WebSocket>();
     const [selectedTimeframe, setSelectedTimeframe] = useState(TIMEFRAMES[0]); // Default to 1m
 
     useEffect(() => {
+        // Initialize SignalingManager singleton early to establish WebSocket connection
+        console.log("🚀 Initializing SignalingManager singleton for TradeView");
+        SignalingManager.getInstance();
+
         const init = async () => {
             let klineData: KLine[] = [];
             try {
@@ -28,7 +33,8 @@ export function TradeView({ market }: { market: string }) {
                     market,
                     selectedTimeframe.value,
                     Math.floor(
-                        (new Date().getTime() - selectedTimeframe.duration) / 1000
+                        (new Date().getTime() - selectedTimeframe.duration) /
+                            1000
                     ),
                     Math.floor(new Date().getTime() / 1000)
                 );
@@ -61,60 +67,16 @@ export function TradeView({ market }: { market: string }) {
                 //@ts-ignore
                 chartManagerRef.current = chartManager;
 
-                // Use Binance WebSocket for real-time kline data
-                const binanceSymbol = market.includes("_")
-                    ? market.replace("_", "").toLowerCase()
-                    : market.toLowerCase();
-                const wsUrl = `wss://stream.binance.com:9443/ws/${binanceSymbol}@kline_${selectedTimeframe.binance}`;
+                // Use SignalingManager for Backpack data + Direct Binance WebSocket for reliable kline data
+                console.log(
+                    `🎯 Setting up dual kline data sources for ${market} - ${selectedTimeframe.value}`
+                );
 
-                console.log("Connecting to Binance WebSocket:", wsUrl);
-                const klineWs = new WebSocket(wsUrl);
+                const signalingManager = SignalingManager.getInstance();
+                console.log("📡 SignalingManager singleton instance obtained");
 
-                klineWs.onopen = () => {
-                    console.log(
-                        "Binance kline WebSocket connected for",
-                        binanceSymbol
-                    );
-                };
-
-                klineWs.onmessage = (event) => {
-                    const message = JSON.parse(event.data);
-                    console.log("Binance kline message:", message);
-
-                    if (message.e === "kline" && message.k) {
-                        const k = message.k;
-                        const candleData = {
-                            time: (k.t / 1000) as UTCTimestamp,
-                            open: parseFloat(k.o),
-                            high: parseFloat(k.h),
-                            low: parseFloat(k.l),
-                            close: parseFloat(k.c),
-                        };
-                        console.log(
-                            "Updating chart with Binance data:",
-                            candleData
-                        );
-                        chartManagerRef.current?.update(candleData);
-                    }
-                };
-
-                klineWs.onerror = (error) => {
-                    console.error("Binance WebSocket error:", error);
-                };
-
-                klineWs.onclose = (event) => {
-                    console.log(
-                        "Binance WebSocket closed:",
-                        event.code,
-                        event.reason
-                    );
-                };
-
-                // Store WebSocket reference for cleanup
-                (chartManager as any).binanceWs = klineWs;
-
-                // Keep the original SignalingManager for other data (depth, ticker)
-                SignalingManager.getInstance().registerCallback(
+                // Register with SignalingManager for Backpack kline data (if available)
+                signalingManager.registerCallback(
                     "kline",
                     (data: {
                         time: UTCTimestamp;
@@ -124,41 +86,103 @@ export function TradeView({ market }: { market: string }) {
                         close: number;
                     }) => {
                         console.log(
-                            "TradeView received kline data from SignalingManager:",
+                            "🚀 TradeView received kline data from Backpack SignalingManager:",
                             data
                         );
-                        chartManagerRef.current?.update(data);
+                        const formattedData = {
+                            ...data,
+                            time:
+                                typeof data.time === "number"
+                                    ? (data.time as UTCTimestamp)
+                                    : ((parseFloat(data.time as any) ||
+                                          Date.now() / 1000) as UTCTimestamp),
+                        };
+                        console.log(
+                            "📊 Formatted Backpack data for chart update:",
+                            formattedData
+                        );
+                        chartManagerRef.current?.update(formattedData);
                     },
-                    `KLINE-${market}`
+                    `KLINE-${market}-${selectedTimeframe.value}`
                 );
 
-                SignalingManager.getInstance().sendMessage({
+                // Send Backpack subscription
+                console.log(
+                    `📤 Sending Backpack kline subscription for ${market} - ${selectedTimeframe.value}`
+                );
+                signalingManager.sendMessage({
                     method: "SUBSCRIBE",
                     params: [`kline.${selectedTimeframe.value}.${market}`],
                 });
+
+                // FALLBACK: Direct Binance WebSocket for reliable real-time kline data
+                const binanceSymbol = market.includes("_")
+                    ? market.replace("_", "").toLowerCase()
+                    : market.toLowerCase();
+                const binanceWsUrl = `wss://stream.binance.com:9443/ws/${binanceSymbol}@kline_${selectedTimeframe.value}`;
+
+                console.log(
+                    `🔄 Creating fallback Binance WebSocket: ${binanceWsUrl}`
+                );
+                const binanceWs = new WebSocket(binanceWsUrl);
+
+                binanceWs.onopen = () => {
+                    console.log(
+                        `✅ Binance WebSocket connected for ${binanceSymbol}@kline_${selectedTimeframe.value}`
+                    );
+                };
+
+                binanceWs.onmessage = (event) => {
+                    const message = JSON.parse(event.data);
+
+                    if (message.e === "kline" && message.k) {
+                        const k = message.k;
+                        const binanceKlineData = {
+                            time: Math.floor(k.t / 1000) as UTCTimestamp,
+                            open: parseFloat(k.o),
+                            high: parseFloat(k.h),
+                            low: parseFloat(k.l),
+                            close: parseFloat(k.c),
+                        };
+                        console.log(
+                            `💎 Binance kline data received:`,
+                            binanceKlineData
+                        );
+                        chartManagerRef.current?.update(binanceKlineData);
+                    }
+                };
+
+                binanceWs.onerror = (error) => {
+                    console.error("❌ Binance WebSocket error:", error);
+                };
+
+                binanceWs.onclose = () => {
+                    console.log("🔌 Binance WebSocket closed");
+                };
+
+                // Store the WebSocket reference for cleanup
+                binanceWsRef.current = binanceWs;
             }
         };
         init();
 
         return () => {
-            // Close Binance WebSocket connection
-            if (
-                chartManagerRef.current &&
-                (chartManagerRef.current as any).binanceWs
-            ) {
-                (chartManagerRef.current as any).binanceWs.close();
-                console.log("Closed Binance WebSocket connection");
-            }
-
             // Clean up SignalingManager callbacks
             SignalingManager.getInstance().deRegisterCallback(
                 "kline",
-                `KLINE-${market}`
+                `KLINE-${market}-${selectedTimeframe.value}`
             );
             SignalingManager.getInstance().sendMessage({
                 method: "UNSUBSCRIBE",
                 params: [`kline.${selectedTimeframe.value}.${market}`],
             });
+
+            // Clean up Binance WebSocket
+            if (binanceWsRef.current) {
+                console.log("🔌 Closing Binance WebSocket connection");
+                binanceWsRef.current.close();
+                binanceWsRef.current = undefined;
+            }
         };
     }, [market, selectedTimeframe]);
 
@@ -198,7 +222,7 @@ export function TradeView({ market }: { market: string }) {
                     </button>
                 ))}
             </div>
-            
+
             {/* Chart Container */}
             <div
                 ref={chartRef}
